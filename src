@@ -1,0 +1,307 @@
+//working code
+#include "SevSeg.h"
+#include "LedControl.h"
+#include "Servo.h"
+#include <Stepper.h>
+#include <DHT.h>
+
+
+// sound
+#define SOUND_ANALOG_PIN A0
+#define SOUND_DIGITAL_PIN 44
+#define SOUND_THRESHOLD 74 
+int soundTime = 0;
+
+//temp sensor
+#define DHTPIN 49
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+#define MOTOR_PIN 30  // Digital pin to control the motor
+Servo myservo;
+
+//stepper motor
+#define STEPS_PER_REV 2048
+Stepper stepperMotor(STEPS_PER_REV, 33, 37, 35, 39);
+int stepperTargetSteps = 3 * STEPS_PER_REV / 4;  // 3/4 revolution - can alter
+int stepperCurrentStep = 0; 
+bool stepperDirection = true;  // true = forward, false = backward
+unsigned long stepperPreviousMillis = 0;
+const long stepperStepInterval = 15;  // Adjust for step speed
+
+
+SevSeg sevseg;  // Instantiate SevSeg object
+
+//7-seg
+byte numDigits = 4;
+byte digitPins[] = {2, 3, 4, 5}; // Pins for digits (4 digits)
+byte segmentPins[] = {6, 7, 8, 9, 10, 11, 12, 13}; // Pins for segments
+
+
+bool resistorsOnSegments = false; // 'false' means resistors are on digit pins
+byte hardwareConfig = COMMON_CATHODE; // Set display type: COMMON_CATHODE or COMMON_ANODE
+bool updateWithDelays = false; // Do not update with delays
+bool leadingZeros = false; // Use leading zeros
+bool disableDecPoint = false; // No decimal point
+unsigned long previousMillis = 0; // Store the last time the clock was updated
+const long interval = 1000;  // 1 second interval
+
+//temp
+unsigned long tempTime = 0;
+const long tempInt = 30000;
+
+
+int secondsPassed = 0;  // Track seconds passed
+String currentImage = "";
+
+//LED
+LedControl lc = LedControl(13, 52, 51, 1); // 10, 52, 51, 1
+
+//distance
+#define ECHO_PIN 24
+#define TRIG_PIN 25
+
+void setup() {
+  myservo.attach(22);
+  myservo.write(0);
+
+
+  lc.shutdown(0, false);
+  lc.setIntensity(0, 255);
+  lc.clearDisplay(0);
+ 
+  sevseg.begin(hardwareConfig, numDigits, digitPins, segmentPins, resistorsOnSegments, updateWithDelays, leadingZeros, disableDecPoint);
+
+  dht.begin();
+  Serial.begin(9600);
+
+  pinMode(MOTOR_PIN, OUTPUT);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  pinMode(SOUND_DIGITAL_PIN, INPUT); // Set AO as input
+}
+
+
+void drawHappyFace() {
+  lc.clearDisplay(0);
+  // left eye
+  lc.setLed(0, 5, 2, true);
+  lc.setLed(0, 4, 2, true);
+ 
+  // mouth
+  lc.setLed(0, 2, 1, true);
+  for(int i = 2; i < 6; i++) {
+    lc.setLed(0, 1, i, true);
+  }
+  lc.setLed(0, 2, 6, true);
+
+
+  // right eye
+  lc.setLed(0, 5, 5, true);
+  lc.setLed(0, 4, 5, true);
+}
+
+
+void drawHeart() {
+  lc.clearDisplay(0);
+
+
+  //top row
+  lc.setLed(0, 6, 1, 1);
+  lc.setLed(0, 6, 2, 1);
+  lc.setLed(0, 6, 5, 1);
+  lc.setLed(0, 6, 6, 1);
+
+
+  //next 3 rows
+  for(int i=0; i < 8; i++) {
+    for(int j=3; j < 6; j++) {
+      lc.setLed(0, j, i, 1);
+    }
+  }
+  // turn edge lights off
+  lc.setLed(0, 3, 0, 0);
+  lc.setLed(0, 3, 7, 0);
+
+
+  // bottom 2 rows
+  for(int i=2; i < 6; i++) {
+    lc.setLed(0, 2, i, 1);
+    if(i == 3 || i == 4) {
+      lc.setLed(0, 1, i, 1);
+    }
+  }
+}
+
+
+void drawCircle() {
+  lc.clearDisplay(0);
+  lc.setLed(0, 1, 3, 1);
+  lc.setLed(0, 1, 4, 1);
+  lc.setLed(0, 2, 2, 1);
+  lc.setLed(0, 2, 5, 1);
+  lc.setLed(0, 3, 1, 1);
+  lc.setLed(0, 3, 6, 1);
+  lc.setLed(0, 4, 1, 1);
+  lc.setLed(0, 4, 6, 1);
+  lc.setLed(0, 5, 2, 1);
+  lc.setLed(0, 5, 5, 1);
+  lc.setLed(0, 6, 3, 1);
+  lc.setLed(0, 6, 4, 1);
+}
+
+
+void drawMatrix(int seconds) {
+  int tempTime = (seconds / 10) % 3;  // Changes every 10 seconds
+
+
+  if(tempTime == 0 && currentImage != "happy") {
+    drawHappyFace();
+    currentImage = "happy";
+  }
+  else if(tempTime == 1 && currentImage != "heart") {
+    drawHeart();
+    currentImage = "heart";
+  }
+  else if(tempTime == 2 && currentImage != "circle") {
+    drawCircle();
+    currentImage = "circle";
+  }
+  else if(seconds >= 120) {
+    lc.clearDisplay(0);
+  }
+}
+
+
+
+void updateClock() {
+  unsigned long currentMillis = millis();
+
+
+  // Update every 1 second
+  if (currentMillis - previousMillis >= interval) {
+    previousMillis = currentMillis;
+    secondsPassed++;  // Increment the time by one second
+  }
+
+
+  // Calculate minutes and seconds
+  int minutes = secondsPassed / 60;
+  int seconds = secondsPassed % 60;
+
+
+  // Display MM:SS format on the 7-segment display
+  int displayValue = minutes * 100 + seconds;  // Format as MMSS
+  sevseg.setNumber(displayValue, 2);  // Set the number to display
+  sevseg.refreshDisplay();  // Update the display
+}
+
+
+void rotateServo(int seconds) {
+  if (seconds < 120) {
+    // Toggle between 0 and 1 every 5 seconds
+    int tempTime = (seconds / 5) % 2;  
+
+
+    if (tempTime == 1) {
+      myservo.write(180);  // Servo at 180 degrees
+    } else {
+      myservo.write(0);  // Servo at 0 degrees
+    }
+  } else {
+    myservo.write(0);  // After 120 seconds, set the servo to 0 degrees
+  }
+}
+
+
+void updateStepper() {
+  if (stepperCurrentStep < stepperTargetSteps) { 
+    unsigned long currentMillis = millis();
+    if (currentMillis - stepperPreviousMillis >= stepperStepInterval) {
+      stepperPreviousMillis = currentMillis;
+
+      // Move stepper one step
+      stepperMotor.step(stepperDirection ? 1 : -1);
+      stepperCurrentStep++;
+    }
+  } else {
+    // Toggle direction after completing steps
+    stepperDirection = !stepperDirection;
+    stepperCurrentStep = 0;
+  }
+}
+
+
+void rotateStepper(int seconds) {
+  if (seconds < 120) {
+    updateStepper();  // moves if time is less than 2 minutes
+  }
+}
+
+void checkTemp() {
+  unsigned long currentTime = millis();
+
+  if (currentTime - tempTime >= interval){
+    tempTime = currentTime;
+    float temperature = dht.readTemperature(); // Read the temperature from the DHT11 sensor
+    
+    // Check if reading failed
+    if (isnan(temperature)) {
+      Serial.println("Failed to read from DHT sensor!");
+      return;
+    }
+    if (temperature > 23) {
+      digitalWrite(MOTOR_PIN, HIGH); 
+    }
+    else{
+      digitalWrite(MOTOR_PIN, LOW);
+    }
+    // Output temperature to the serial monitor
+    Serial.print("Temperature: ");
+    Serial.print(temperature);
+    Serial.println(" °C");
+  }
+
+}
+
+//distance
+float readDistanceCM() {
+    // Start the distance measurement
+    digitalWrite(TRIG_PIN, LOW);
+    delayMicroseconds(2);
+    digitalWrite(TRIG_PIN, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(TRIG_PIN, LOW);
+    
+    int duration = pulseIn(ECHO_PIN, HIGH);
+    return duration * 0.034 / 2;
+}
+
+void checkMotion() { 
+  if(readDistanceCM() < 30) {
+    secondsPassed = 0;
+  }
+}
+
+void checkSound() {
+    int soundLevel = analogRead(SOUND_ANALOG_PIN);  // Read analog value
+    if (soundLevel > 200) {
+      secondsPassed = 0;
+    }
+    
+}
+
+void loop() {
+  int oldSecondsPassed = secondsPassed;
+  updateClock();
+
+  if(secondsPassed != oldSecondsPassed)
+    checkMotion();
+    checkTemp();
+    checkSound();
+    drawMatrix(secondsPassed);
+    rotateServo(secondsPassed);
+    rotateStepper(secondsPassed);
+}
